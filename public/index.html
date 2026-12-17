@@ -3,54 +3,174 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maliny z Gospodarstwa — Zamówienia</title>
+  <title>Maliny z Gospodarstwa — Logowanie</title>
   <style>
     body { font-family: Arial, sans-serif; max-width: 820px; margin: 24px auto; padding: 0 16px; background: #fafafa; color: #222; }
     .card { background: #fff; border: 1px solid #e5e5e5; border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+    .login-box { max-width: 420px; margin: 60px auto; text-align: center; }
+    .login-box label { text-align: left; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
     img { max-width: 100%; height: 260px; object-fit: cover; border-radius: 8px; }
     label { display: block; margin-top: 12px; font-weight: bold; }
     input, textarea, select { width: 100%; padding: 8px; margin-top: 4px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; }
     button { margin-top: 14px; padding: 10px 16px; border: 0; border-radius: 6px; background: #9e1b32; color: #fff; font-weight: bold; cursor: pointer; }
-    .order-item { border-top: 1px solid #eee; padding: 10px 0; }
+    button.secondary { background: #444; }
+    .role-tabs { display: flex; gap: 8px; margin: 16px 0; }
+    .role-tabs button { flex: 1; margin-top: 0; background: #e5e5e5; color: #222; }
+    .role-tabs button.active { background: #9e1b32; color: #fff; }
+    .order-item { border-top: 1px solid #eee; padding: 12px 0; }
     .msg { margin-top: 10px; font-weight: bold; }
+    .hidden { display: none; }
   </style>
 </head>
 <body>
-  <h1>Maliny prosto z gospodarstwa</h1>
 
-  <div class="card" id="offerBox">
-    <p>Ładowanie oferty...</p>
-  </div>
+  <!-- OKNO LOGOWANIA -->
+  <div id="loginSection" class="card login-box">
+    <h1>Maliny z Gospodarstwa</h1>
+    <p>Zaloguj się, aby przejść do zamówień.</p>
 
-  <div class="card">
-    <h2>Zamów z dostawą</h2>
-    <form id="orderForm">
-      <label>Imię i nazwisko*
-        <input type="text" name="customerName" required placeholder="np. Anna Nowak" />
+    <div class="role-tabs">
+      <button type="button" id="tabClient" class="active" onclick="selectRole('client')">Klient</button>
+      <button type="button" id="tabFarmer" onclick="selectRole('farmer')">Rolnik</button>
+    </div>
+
+    <!-- Formularz logowania klienta -->
+    <form id="clientLoginForm">
+      <label>Twoje imię (lub login)
+        <input type="text" id="clientNameInput" required placeholder="np. Anna Nowak" />
       </label>
-      <label>Telefon kontaktowy*
-        <input type="text" name="phone" required placeholder="np. 600 123 456" />
-      </label>
-      <label>Adres lub miejscowość dostawy*
-        <input type="text" name="address" required placeholder="np. ul. Kwiatowa 5, Słoneczna" />
-      </label>
-      <label>Ilość (kg)*
-        <input type="number" name="quantityKg" step="0.5" min="0.5" value="2" required />
-      </label>
-      <label>Uwagi do dostawy
-        <textarea name="notes" rows="2" placeholder="np. zadzwonić przed przyjazdem"></textarea>
-      </label>
-      <button type="submit">Wyślij zamówienie</button>
-      <div class="msg" id="formMsg"></div>
+      <button type="submit" style="width:100%;">Wejdź do zamówień</button>
     </form>
+
+    <!-- Formularz logowania rolnika -->
+    <form id="farmerLoginForm" class="hidden">
+      <label>PIN rolnika (testowo: 1234)
+        <input type="password" id="farmerPinInput" required placeholder="Wpisz PIN" />
+      </label>
+      <button type="submit" style="width:100%;">Zaloguj do panelu rolnika</button>
+    </form>
+
+    <div class="msg" id="loginMsg"></div>
   </div>
 
-  <div class="card">
-    <h2>Lista zamówień (podgląd gospodarstwa)</h2>
-    <div id="ordersList"><p>Brak zamówień.</p></div>
+  <!-- KĄT KLIENTA -->
+  <div id="clientSection" class="hidden">
+    <div class="topbar">
+      <h1 style="margin:0;">Maliny prosto z gospodarstwa</h1>
+      <button type="button" class="secondary" onclick="logout()">Wyloguj</button>
+    </div>
+
+    <div class="card" id="offerBox">
+      <p>Ładowanie oferty...</p>
+    </div>
+
+    <div class="card">
+      <h2>Zamów maliny z dostawą</h2>
+      <form id="orderForm">
+        <label>Imię i nazwisko*
+          <input type="text" name="customerName" id="orderCustomerName" required placeholder="np. Anna Nowak" />
+        </label>
+        <label>Telefon kontaktowy*
+          <input type="text" name="phone" required placeholder="np. 600 123 456" />
+        </label>
+        <label>Adres lub miejscowość dostawy*
+          <input type="text" name="address" required placeholder="np. ul. Kwiatowa 5, Słoneczna" />
+        </label>
+        <label>Ilość (kg)*
+          <input type="number" name="quantityKg" step="0.5" min="0.5" value="2" required />
+        </label>
+        <label>Uwagi do dostawy
+          <textarea name="notes" rows="2" placeholder="np. zadzwonić przed przyjazdem"></textarea>
+        </label>
+        <button type="submit">Wyślij zamówienie</button>
+        <div class="msg" id="formMsg"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- KĄT ROLNIKA -->
+  <div id="farmerSection" class="hidden">
+    <div class="topbar">
+      <h1 style="margin:0;">Panel rolnika — zamówienia</h1>
+      <button type="button" class="secondary" onclick="logout()">Wyloguj</button>
+    </div>
+
+    <div class="card">
+      <p id="farmerSummary" style="margin-top:0; font-weight:bold;"></p>
+      <div id="ordersList"><p>Brak zamówień.</p></div>
+    </div>
   </div>
 
   <script>
+    let currentRole = sessionStorage.getItem('role') || '';
+    let farmerPin = sessionStorage.getItem('farmerPin') || '';
+    let clientName = sessionStorage.getItem('clientName') || '';
+
+    function selectRole(role) {
+      document.getElementById('loginMsg').textContent = '';
+      if (role === 'client') {
+        document.getElementById('tabClient').classList.add('active');
+        document.getElementById('tabFarmer').classList.remove('active');
+        document.getElementById('clientLoginForm').classList.remove('hidden');
+        document.getElementById('farmerLoginForm').classList.add('hidden');
+      } else {
+        document.getElementById('tabFarmer').classList.add('active');
+        document.getElementById('tabClient').classList.remove('active');
+        document.getElementById('farmerLoginForm').classList.remove('hidden');
+        document.getElementById('clientLoginForm').classList.add('hidden');
+      }
+    }
+
+    function showOnly(sectionId) {
+      document.getElementById('loginSection').classList.add('hidden');
+      document.getElementById('clientSection').classList.add('hidden');
+      document.getElementById('farmerSection').classList.add('hidden');
+      document.getElementById(sectionId).classList.remove('hidden');
+    }
+
+    function logout() {
+      sessionStorage.clear();
+      currentRole = '';
+      farmerPin = '';
+      clientName = '';
+      document.getElementById('farmerPinInput').value = '';
+      document.getElementById('loginMsg').textContent = '';
+      showOnly('loginSection');
+    }
+
+    document.getElementById('clientLoginForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      clientName = document.getElementById('clientNameInput').value.trim();
+      if (!clientName) return;
+      currentRole = 'client';
+      sessionStorage.setItem('role', 'client');
+      sessionStorage.setItem('clientName', clientName);
+      document.getElementById('orderCustomerName').value = clientName;
+      showOnly('clientSection');
+      loadOffer();
+    });
+
+    document.getElementById('farmerLoginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pin = document.getElementById('farmerPinInput').value.trim();
+      const msgEl = document.getElementById('loginMsg');
+      msgEl.style.color = '#b00020';
+      msgEl.textContent = '';
+
+      farmerPin = pin;
+      const ok = await loadOrders();
+      if (ok) {
+        currentRole = 'farmer';
+        sessionStorage.setItem('role', 'farmer');
+        sessionStorage.setItem('farmerPin', farmerPin);
+        showOnly('farmerSection');
+      } else {
+        farmerPin = '';
+        msgEl.textContent = 'Nieprawidłowy PIN rolnika.';
+      }
+    });
+
     async function loadOffer() {
       const res = await fetch('/api/offer');
       const offer = await res.json();
@@ -64,13 +184,22 @@
     }
 
     async function loadOrders() {
-      const res = await fetch('/api/orders');
+      const res = await fetch('/api/orders', {
+        headers: { 'x-farmer-pin': farmerPin }
+      });
+      if (!res.ok) return false;
+
       const orders = await res.json();
+      const totalKg = orders.reduce((sum, o) => sum + Number(o.quantityKg || 0), 0);
+      document.getElementById('farmerSummary').textContent =
+        `Liczba zamówień: ${orders.length} | Łącznie do spakowania: ${totalKg} kg`;
+
       const container = document.getElementById('ordersList');
       if (!orders.length) {
         container.innerHTML = '<p>Brak zamówień.</p>';
-        return;
+        return true;
       }
+
       container.innerHTML = orders.map((o) => `
         <div class="order-item">
           <strong>#${o.id} — ${o.customerName}</strong> (${o.quantityKg} kg, <strong>${o.totalPrice} zł</strong>)<br/>
@@ -79,21 +208,31 @@
           <label style="display:inline-block; margin-top:6px;">Status:
             <select onchange="updateStatus(${o.id}, this.value)" style="width:auto; margin-left:6px;">
               <option value="nowe" ${o.status === 'nowe' ? 'selected' : ''}>nowe</option>
+              <option value="potwierdzone" ${o.status === 'potwierdzone' ? 'selected' : ''}>potwierdzone</option>
               <option value="w_drodze" ${o.status === 'w_drodze' ? 'selected' : ''}>w drodze</option>
               <option value="dostarczone" ${o.status === 'dostarczone' ? 'selected' : ''}>dostarczone</option>
             </select>
           </label>
         </div>
       `).join('');
+
+      return true;
     }
 
     async function updateStatus(id, status) {
-      await fetch(`/api/orders/${id}`, {
+      const res = await fetch(`/api/orders/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-farmer-pin': farmerPin
+        },
         body: JSON.stringify({ status })
       });
-      loadOrders();
+      if (res.ok) {
+        loadOrders();
+      } else {
+        alert('Nie udało się zmienić statusu.');
+      }
     }
 
     document.getElementById('orderForm').addEventListener('submit', async (e) => {
@@ -116,12 +255,23 @@
       msgEl.style.color = '#1b5e20';
       msgEl.textContent = `Zamówienie #${data.order.id} przyjęte! Pozostało: ${data.availableKg} kg.`;
       e.target.reset();
+      document.getElementById('orderCustomerName').value = clientName;
       loadOffer();
-      loadOrders();
     });
 
-    loadOffer();
-    loadOrders();
+    // Odtworzenie sesji po odświeżeniu strony
+    if (currentRole === 'client' && clientName) {
+      document.getElementById('orderCustomerName').value = clientName;
+      showOnly('clientSection');
+      loadOffer();
+    } else if (currentRole === 'farmer' && farmerPin) {
+      loadOrders().then((ok) => {
+        if (ok) showOnly('farmerSection');
+        else logout();
+      });
+    } else {
+      showOnly('loginSection');
+    }
   </script>
 </body>
 </html>
