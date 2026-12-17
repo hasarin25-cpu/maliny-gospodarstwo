@@ -4,11 +4,12 @@ const path = require('node:path');
 
 const PORT = Number(process.env.PORT || 3000);
 const FARMER_PIN = String(process.env.FARMER_PIN || '1234').trim();
+const FIREBASE_DB_URL = String(process.env.FIREBASE_DB_URL || '').trim().replace(/\/$/, '');
 const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
 
 let cachedHtml = '';
 
-let offer = {
+let memoryOffer = {
   variety: 'Malina jesienna (Polana)',
   pricePerKg: 24,
   availableKg: 40,
@@ -16,7 +17,7 @@ let offer = {
   photoUrl: 'https://images.unsplash.com/photo-1577069861033-55d04cec4ef5?auto=format&fit=crop&w=900&q=80'
 };
 
-const orders = [];
+let memoryOrders = [];
 let nextId = 1;
 
 function sendJson(res, statusCode, payload) {
@@ -53,6 +54,64 @@ function readJsonBody(req) {
 
 function isFarmerAuthorized(req) {
   return String(req.headers['x-farmer-pin'] || '').trim() === FARMER_PIN;
+}
+
+async function fbGet(subPath) {
+  if (!FIREBASE_DB_URL) return null;
+  const resp = await fetch(`${FIREBASE_DB_URL}/${subPath}.json`);
+  if (!resp.ok) throw new Error(`Firebase GET ${subPath}: ${resp.status}`);
+  return resp.json();
+}
+
+async function fbPut(subPath, data) {
+  if (!FIREBASE_DB_URL) return data;
+  const resp = await fetch(`${FIREBASE_DB_URL}/${subPath}.json`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  if (!resp.ok) throw new Error(`Firebase PUT ${subPath}: ${resp.status}`);
+  return resp.json();
+}
+
+async function getOffer() {
+  if (!FIREBASE_DB_URL) return memoryOffer;
+  const data = await fbGet('offer');
+  if (!data) {
+    await fbPut('offer', memoryOffer);
+    return memoryOffer;
+  }
+  memoryOffer = data;
+  return data;
+}
+
+async function saveOffer(newOffer) {
+  memoryOffer = newOffer;
+  if (FIREBASE_DB_URL) await fbPut('offer', newOffer);
+}
+
+async function getOrders() {
+  if (!FIREBASE_DB_URL) return memoryOrders;
+  const raw = await fbGet('orders');
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw.filter(Boolean) : Object.values(raw);
+  list.sort((a, b) => Number(b.id) - Number(a.id));
+  memoryOrders = list;
+  const maxId = list.reduce((m, o) => Math.max(m, Number(o.id || 0)), 0);
+  if (maxId >= nextId) nextId = maxId + 1;
+  return list;
+}
+
+async function saveOrder(order) {
+  const existing = await getOrders();
+  const idx = existing.findIndex((o) => Number(o.id) === Number(order.id));
+  if (idx >= 0) existing[idx] = order;
+  else existing.unshift(order);
+  memoryOrders = existing;
+
+  if (FIREBASE_DB_URL) {
+    await fbPut(`orders/${order.id}`, order);
+  }
 }
 
 async function sendOrderEmail(order) {
@@ -95,15 +154,18 @@ async function sendOrderEmail(order) {
   }
 }
 
-function acceptOrder(order) {
+async function acceptOrder(order) {
+  const currentOffer = await getOffer();
   if (order.status === 'oczekuje_na_akceptacje') {
-    if (order.quantityKg > offer.availableKg) {
-      return { ok: false, error: `Za mało malin (zostało ${offer.availableKg} kg).` };
+    if (order.quantityKg > currentOffer.availableKg) {
+      return { ok: false, error: `Za mało malin (zostało ${currentOffer.availableKg} kg).` };
     }
-    offer.availableKg = Number((offer.availableKg - order.quantityKg).toFixed(2));
+    currentOffer.availableKg = Number((currentOffer.availableKg - order.quantityKg).toFixed(2));
+    await saveOffer(currentOffer);
   }
   order.status = 'potwierdzone';
-  return { ok: true };
+  await saveOrder(order);
+  return { ok: true, availableKg: currentOffer.availableKg };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -119,18 +181,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/offer') {
-      return sendJson(res, 200, offer);
+      return sendJson(res, 200, await getOffer());
     }
 
     if (req.method === 'GET' && pathname === '/api/my-orders') {
       const name = String(urlObj.searchParams.get('customerName') || '').trim().toLowerCase();
       if (!name) return sendJson(res, 200, []);
-      return sendJson(res, 200, orders.filter((o) => o.customerName.toLowerCase() === name));
+      const all = await getOrders();
+      return sendJson(res, 200, all.filter((o) => o.customerName.toLowerCase() === name));
     }
 
     if (req.method === 'GET' && pathname === '/api/orders') {
       if (!isFarmerAuthorized(req)) return sendJson(res, 401, { error: 'Brak autoryzacji.' });
-      return sendJson(res, 200, orders);
+      return sendJson(res, 200, await getOrders());
     }
 
     if (req.method === 'POST' && pathname === '/api/orders') {
@@ -141,39 +204,42 @@ const server = http.createServer(async (req, res) => {
       const qty = Number(body.quantityKg);
       const notes = String(body.notes || '').trim();
 
+      const currentOffer = await getOffer();
       if (!customerName || !phone || !address || !qty || qty <= 0) {
         return sendJson(res, 400, { error: 'Wypełnij poprawnie wymagane pola.' });
       }
-      if (qty > offer.availableKg) {
-        return sendJson(res, 400, { error: `Dostępne jest tylko ${offer.availableKg} kg malin.` });
+      if (qty > currentOffer.availableKg) {
+        return sendJson(res, 400, { error: `Dostępne jest tylko ${currentOffer.availableKg} kg malin.` });
       }
 
+      const all = await getOrders();
       const newOrder = {
         id: nextId++,
         customerName,
         phone,
         address,
         quantityKg: qty,
-        totalPrice: Number((qty * offer.pricePerKg).toFixed(2)),
+        totalPrice: Number((qty * currentOffer.pricePerKg).toFixed(2)),
         notes,
         status: 'oczekuje_na_akceptacje',
         createdAt: new Date().toISOString()
       };
 
-      orders.unshift(newOrder);
+      await saveOrder(newOrder);
       console.log('Nowe zamówienie:', JSON.stringify(newOrder));
       await sendOrderEmail(newOrder);
 
-      return sendJson(res, 201, { order: newOrder, availableKg: offer.availableKg });
+      return sendJson(res, 201, { order: newOrder, availableKg: currentOffer.availableKg });
     }
 
     const confirmMatch = pathname.match(/^\/confirm\/(\d+)$/);
     if (req.method === 'GET' && confirmMatch) {
       const orderId = Number(confirmMatch[1]);
-      const order = orders.find((o) => o.id === orderId);
+      const all = await getOrders();
+      const order = all.find((o) => Number(o.id) === orderId);
       if (!order) return sendHtml(res, 404, '<h1>Nie znaleziono zamówienia</h1>');
 
-      const result = acceptOrder(order);
+      const result = await acceptOrder(order);
       if (!result.ok) {
         return sendHtml(res, 400, `<h1>Błąd</h1><p>${result.error}</p><p><a href="/">Powrót</a></p>`);
       }
@@ -190,7 +256,8 @@ const server = http.createServer(async (req, res) => {
       if (!isFarmerAuthorized(req)) return sendJson(res, 401, { error: 'Brak autoryzacji.' });
 
       const orderId = Number(patchMatch[1]);
-      const order = orders.find((o) => o.id === orderId);
+      const all = await getOrders();
+      const order = all.find((o) => Number(o.id) === orderId);
       if (!order) return sendJson(res, 404, { error: 'Nie znaleziono zamówienia.' });
 
       const body = await readJsonBody(req);
@@ -200,14 +267,16 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Nieprawidłowy status.' });
       }
 
+      const currentOffer = await getOffer();
       if (status === 'potwierdzone' && order.status === 'oczekuje_na_akceptacje') {
-        const result = acceptOrder(order);
+        const result = await acceptOrder(order);
         if (!result.ok) return sendJson(res, 400, { error: result.error });
-      } else {
-        order.status = status;
+        return sendJson(res, 200, { order, availableKg: result.availableKg });
       }
 
-      return sendJson(res, 200, { order, availableKg: offer.availableKg });
+      order.status = status;
+      await saveOrder(order);
+      return sendJson(res, 200, { order, availableKg: currentOffer.availableKg });
     }
 
     sendJson(res, 404, { error: 'Nie znaleziono zasobu.' });
@@ -218,5 +287,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Serwer HTTP działa na porcie ${PORT}`);
+  console.log(`Serwer HTTP działa na porcie ${PORT} (Firebase: ${FIREBASE_DB_URL ? 'ON' : 'OFF'})`);
 });
