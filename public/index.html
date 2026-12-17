@@ -15,10 +15,18 @@
     input, textarea, select { width: 100%; padding: 8px; margin-top: 4px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; }
     button { margin-top: 14px; padding: 10px 16px; border: 0; border-radius: 6px; background: #9e1b32; color: #fff; font-weight: bold; cursor: pointer; }
     button.secondary { background: #444; }
+    button.accept { background: #1b5e20; margin-right: 8px; margin-top: 8px; padding: 6px 12px; }
+    button.reject { background: #b00020; margin-top: 8px; padding: 6px 12px; }
     .role-tabs { display: flex; gap: 8px; margin: 16px 0; }
     .role-tabs button { flex: 1; margin-top: 0; background: #e5e5e5; color: #222; }
     .role-tabs button.active { background: #9e1b32; color: #fff; }
     .order-item { border-top: 1px solid #eee; padding: 12px 0; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; background: #eee; }
+    .badge.oczekuje_na_akceptacje { background: #fff3cd; color: #856404; }
+    .badge.potwierdzone { background: #d4edda; color: #155724; }
+    .badge.odrzucone { background: #f8d7da; color: #721c24; }
+    .badge.w_drodze { background: #d1ecf1; color: #0c5460; }
+    .badge.dostarczone { background: #d4edda; color: #155724; }
     .msg { margin-top: 10px; font-weight: bold; }
     .hidden { display: none; }
   </style>
@@ -35,7 +43,6 @@
       <button type="button" id="tabFarmer" onclick="selectRole('farmer')">Rolnik</button>
     </div>
 
-    <!-- Formularz logowania klienta -->
     <form id="clientLoginForm">
       <label>Twoje imię (lub login)
         <input type="text" id="clientNameInput" required placeholder="np. Anna Nowak" />
@@ -43,7 +50,6 @@
       <button type="submit" style="width:100%;">Wejdź do zamówień</button>
     </form>
 
-    <!-- Formularz logowania rolnika -->
     <form id="farmerLoginForm" class="hidden">
       <label>PIN rolnika (testowo: 1234)
         <input type="password" id="farmerPinInput" required placeholder="Wpisz PIN" />
@@ -87,6 +93,11 @@
         <div class="msg" id="formMsg"></div>
       </form>
     </div>
+
+    <div class="card">
+      <h2>Moje zamówienia</h2>
+      <div id="myOrdersList"><p>Nie masz jeszcze zamówień.</p></div>
+    </div>
   </div>
 
   <!-- KĄT ROLNIKA -->
@@ -106,6 +117,14 @@
     let currentRole = sessionStorage.getItem('role') || '';
     let farmerPin = sessionStorage.getItem('farmerPin') || '';
     let clientName = sessionStorage.getItem('clientName') || '';
+
+    const statusLabels = {
+      oczekuje_na_akceptacje: 'Oczekuje na akceptację rolnika',
+      potwierdzone: 'Zaakceptowane',
+      odrzucone: 'Odrzucone',
+      w_drodze: 'W drodze',
+      dostarczone: 'Dostarczone'
+    };
 
     function selectRole(role) {
       document.getElementById('loginMsg').textContent = '';
@@ -149,6 +168,7 @@
       document.getElementById('orderCustomerName').value = clientName;
       showOnly('clientSection');
       loadOffer();
+      loadMyOrders();
     });
 
     document.getElementById('farmerLoginForm').addEventListener('submit', async (e) => {
@@ -183,6 +203,24 @@
       `;
     }
 
+    async function loadMyOrders() {
+      if (!clientName) return;
+      const res = await fetch(`/api/my-orders?customerName=${encodeURIComponent(clientName)}`);
+      const myOrders = await res.json();
+      const container = document.getElementById('myOrdersList');
+      if (!myOrders.length) {
+        container.innerHTML = '<p>Nie masz jeszcze zamówień.</p>';
+        return;
+      }
+      container.innerHTML = myOrders.map((o) => `
+        <div class="order-item">
+          <strong>#${o.id}</strong> — ${o.quantityKg} kg (${o.totalPrice} zł)
+          <span class="badge ${o.status}" style="margin-left:8px;">${statusLabels[o.status] || o.status}</span><br/>
+          <span>Adres: ${o.address}</span>
+        </div>
+      `).join('');
+    }
+
     async function loadOrders() {
       const res = await fetch('/api/orders', {
         headers: { 'x-farmer-pin': farmerPin }
@@ -190,9 +228,13 @@
       if (!res.ok) return false;
 
       const orders = await res.json();
-      const totalKg = orders.reduce((sum, o) => sum + Number(o.quantityKg || 0), 0);
+      const pendingCount = orders.filter((o) => o.status === 'oczekuje_na_akceptacje').length;
+      const totalKg = orders
+        .filter((o) => o.status !== 'odrzucone')
+        .reduce((sum, o) => sum + Number(o.quantityKg || 0), 0);
+
       document.getElementById('farmerSummary').textContent =
-        `Liczba zamówień: ${orders.length} | Łącznie do spakowania: ${totalKg} kg`;
+        `Zamówienia: ${orders.length} (do akceptacji: ${pendingCount}) | Łącznie kg: ${totalKg} kg`;
 
       const container = document.getElementById('ordersList');
       if (!orders.length) {
@@ -202,17 +244,26 @@
 
       container.innerHTML = orders.map((o) => `
         <div class="order-item">
-          <strong>#${o.id} — ${o.customerName}</strong> (${o.quantityKg} kg, <strong>${o.totalPrice} zł</strong>)<br/>
+          <strong>#${o.id} — ${o.customerName}</strong> (${o.quantityKg} kg, <strong>${o.totalPrice} zł</strong>)
+          <span class="badge ${o.status}" style="margin-left:8px;">${statusLabels[o.status] || o.status}</span><br/>
           <span>Tel.: ${o.phone} | Adres: ${o.address}</span><br/>
           ${o.notes ? `<span>Uwagi: ${o.notes}</span><br/>` : ''}
-          <label style="display:inline-block; margin-top:6px;">Status:
-            <select onchange="updateStatus(${o.id}, this.value)" style="width:auto; margin-left:6px;">
-              <option value="nowe" ${o.status === 'nowe' ? 'selected' : ''}>nowe</option>
-              <option value="potwierdzone" ${o.status === 'potwierdzone' ? 'selected' : ''}>potwierdzone</option>
-              <option value="w_drodze" ${o.status === 'w_drodze' ? 'selected' : ''}>w drodze</option>
-              <option value="dostarczone" ${o.status === 'dostarczone' ? 'selected' : ''}>dostarczone</option>
-            </select>
-          </label>
+          ${o.status === 'oczekuje_na_akceptacje' ? `
+            <div>
+              <button type="button" class="accept" onclick="updateStatus(${o.id}, 'potwierdzone')">Akceptuj</button>
+              <button type="button" class="reject" onclick="updateStatus(${o.id}, 'odrzucone')">Odrzuć</button>
+            </div>
+          ` : `
+            <label style="display:inline-block; margin-top:6px;">Status:
+              <select onchange="updateStatus(${o.id}, this.value)" style="width:auto; margin-left:6px;">
+                <option value="oczekuje_na_akceptacje" ${o.status === 'oczekuje_na_akceptacje' ? 'selected' : ''}>oczekuje na akceptację</option>
+                <option value="potwierdzone" ${o.status === 'potwierdzone' ? 'selected' : ''}>zaakceptowane</option>
+                <option value="odrzucone" ${o.status === 'odrzucone' ? 'selected' : ''}>odrzucone</option>
+                <option value="w_drodze" ${o.status === 'w_drodze' ? 'selected' : ''}>w drodze</option>
+                <option value="dostarczone" ${o.status === 'dostarczone' ? 'selected' : ''}>dostarczone</option>
+              </select>
+            </label>
+          `}
         </div>
       `).join('');
 
@@ -228,10 +279,11 @@
         },
         body: JSON.stringify({ status })
       });
+      const data = await res.json();
       if (res.ok) {
         loadOrders();
       } else {
-        alert('Nie udało się zmienić statusu.');
+        alert(data.error || 'Nie udało się zmienić statusu.');
       }
     }
 
@@ -252,18 +304,19 @@
         msgEl.textContent = data.error || 'Błąd podczas wysyłania zamówienia.';
         return;
       }
-      msgEl.style.color = '#1b5e20';
-      msgEl.textContent = `Zamówienie #${data.order.id} przyjęte! Pozostało: ${data.availableKg} kg.`;
+      msgEl.style.color = '#856404';
+      msgEl.textContent = `Zamówienie #${data.order.id} wysłane — oczekuje na akceptację rolnika.`;
       e.target.reset();
       document.getElementById('orderCustomerName').value = clientName;
       loadOffer();
+      loadMyOrders();
     });
 
-    // Odtworzenie sesji po odświeżeniu strony
     if (currentRole === 'client' && clientName) {
       document.getElementById('orderCustomerName').value = clientName;
       showOnly('clientSection');
       loadOffer();
+      loadMyOrders();
     } else if (currentRole === 'farmer' && farmerPin) {
       loadOrders().then((ok) => {
         if (ok) showOnly('farmerSection');
