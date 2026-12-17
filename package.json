@@ -1,0 +1,12 @@
+{
+  "name": "maliny-z-gospodarstwa",
+  "version": "1.0.0",
+  "description": "Zamówienia malin z dostawą z gospodarstwa",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
