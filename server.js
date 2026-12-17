@@ -1,9 +1,10 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const PORT = Number(process.env.PORT || 3000);
-const FARMER_PIN = String(process.env.FARMER_PIN || '1234').trim();
+const FARMER_PIN = String(process.env.FARMER_PIN || '5654').trim();
 const FIREBASE_DB_URL = String(process.env.FIREBASE_DB_URL || '').trim().replace(/\/$/, '');
 const INDEX_PATH = path.join(__dirname, 'public', 'index.html');
 
@@ -18,6 +19,7 @@ let memoryOffer = {
 };
 
 let memoryOrders = [];
+let memoryUsers = {};
 let nextId = 1;
 
 function sendJson(res, statusCode, payload) {
@@ -54,6 +56,35 @@ function readJsonBody(req) {
 
 function isFarmerAuthorized(req) {
   return String(req.headers['x-farmer-pin'] || '').trim() === FARMER_PIN;
+}
+
+function emailToKey(email) {
+  return Buffer.from(String(email || '').trim().toLowerCase(), 'utf8').toString('base64url');
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+function sanitizeUser(user) {
+  return {
+    email: user.email,
+    fullName: user.fullName,
+    phone: user.phone,
+    address: user.address,
+    createdAt: user.createdAt
+  };
 }
 
 async function fbGet(subPath) {
@@ -114,6 +145,27 @@ async function saveOrder(order) {
   }
 }
 
+async function getUserByEmail(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return null;
+  const key = emailToKey(normalized);
+
+  if (!FIREBASE_DB_URL) {
+    return memoryUsers[key] || null;
+  }
+  const data = await fbGet(`users/${key}`);
+  if (data) memoryUsers[key] = data;
+  return data || null;
+}
+
+async function saveUser(user) {
+  const key = emailToKey(user.email);
+  memoryUsers[key] = user;
+  if (FIREBASE_DB_URL) {
+    await fbPut(`users/${key}`, user);
+  }
+}
+
 async function sendOrderEmail(order) {
   const apiKey = String(process.env.RESEND_API_KEY || '').trim();
   const toEmail = String(process.env.FARMER_EMAIL || '').trim();
@@ -127,7 +179,8 @@ async function sendOrderEmail(order) {
 
   const confirmLink = baseUrl ? `${baseUrl}/confirm/${order.id}` : `/confirm/${order.id}`;
   const html = `<h2>Nowe zamówienie malin #${order.id}</h2>` +
-    `<p><b>Klient:</b> ${order.customerName} (${order.phone})</p>` +
+    `<p><b>Klient:</b> ${order.customerName} (${order.customerEmail || 'brak e-maila'})</p>` +
+    `<p><b>Telefon:</b> ${order.phone}</p>` +
     `<p><b>Adres:</b> ${order.address}</p>` +
     `<p><b>Ilość:</b> ${order.quantityKg} kg (${order.totalPrice} zł)</p>` +
     `<p><b>Uwagi:</b> ${order.notes || 'brak'}</p>` +
@@ -180,15 +233,91 @@ const server = http.createServer(async (req, res) => {
       return sendHtml(res, 200, cachedHtml);
     }
 
+    // Rejestracja konta zamawiającego
+    if (req.method === 'POST' && pathname === '/api/auth/register') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const fullName = String(body.fullName || '').trim();
+      const phone = String(body.phone || '').trim();
+      const address = String(body.address || '').trim();
+
+      if (!email || !email.includes('@') || password.length < 4 || !fullName || !phone || !address) {
+        return sendJson(res, 400, {
+          error: 'Podaj poprawny e-mail, hasło (min. 4 znaki), imię i nazwisko, telefon oraz adres dostawy.'
+        });
+      }
+
+      const existing = await getUserByEmail(email);
+      if (existing) {
+        return sendJson(res, 409, { error: 'Konto na ten adres e-mail już istnieje. Zaloguj się.' });
+      }
+
+      const newUser = {
+        email,
+        passwordHash: hashPassword(password),
+        fullName,
+        phone,
+        address,
+        createdAt: new Date().toISOString()
+      };
+
+      await saveUser(newUser);
+      return sendJson(res, 201, { user: sanitizeUser(newUser) });
+    }
+
+    // Logowanie konta zamawiającego
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+
+      if (!email || !password) {
+        return sendJson(res, 400, { error: 'Wpisz adres e-mail i hasło.' });
+      }
+
+      const user = await getUserByEmail(email);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        return sendJson(res, 401, { error: 'Nieprawidłowy e-mail lub hasło.' });
+      }
+
+      return sendJson(res, 200, { user: sanitizeUser(user) });
+    }
+
+    // Aktualizacja danych dostawy na koncie zamawiającego
+    if (req.method === 'PATCH' && pathname === '/api/auth/profile') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const fullName = String(body.fullName || '').trim();
+      const phone = String(body.phone || '').trim();
+      const address = String(body.address || '').trim();
+
+      const user = await getUserByEmail(email);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        return sendJson(res, 401, { error: 'Brak autoryzacji konta.' });
+      }
+      if (!fullName || !phone || !address) {
+        return sendJson(res, 400, { error: 'Imię i nazwisko, telefon oraz adres są wymagane.' });
+      }
+
+      user.fullName = fullName;
+      user.phone = phone;
+      user.address = address;
+      await saveUser(user);
+
+      return sendJson(res, 200, { user: sanitizeUser(user) });
+    }
+
     if (req.method === 'GET' && pathname === '/api/offer') {
       return sendJson(res, 200, await getOffer());
     }
 
     if (req.method === 'GET' && pathname === '/api/my-orders') {
-      const name = String(urlObj.searchParams.get('customerName') || '').trim().toLowerCase();
-      if (!name) return sendJson(res, 200, []);
+      const email = String(urlObj.searchParams.get('email') || '').trim().toLowerCase();
+      if (!email) return sendJson(res, 200, []);
       const all = await getOrders();
-      return sendJson(res, 200, all.filter((o) => o.customerName.toLowerCase() === name));
+      return sendJson(res, 200, all.filter((o) => String(o.customerEmail || '').toLowerCase() === email));
     }
 
     if (req.method === 'GET' && pathname === '/api/orders') {
@@ -198,11 +327,16 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/orders') {
       const body = await readJsonBody(req);
+      const customerEmail = String(body.customerEmail || '').trim().toLowerCase();
       const customerName = String(body.customerName || '').trim();
       const phone = String(body.phone || '').trim();
       const address = String(body.address || '').trim();
       const qty = Number(body.quantityKg);
       const notes = String(body.notes || '').trim();
+
+      if (!customerEmail) {
+        return sendJson(res, 401, { error: 'Zaloguj się na konto zamawiającego, aby złożyć zamówienie.' });
+      }
 
       const currentOffer = await getOffer();
       if (!customerName || !phone || !address || !qty || qty <= 0) {
@@ -212,9 +346,10 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: `Dostępne jest tylko ${currentOffer.availableKg} kg malin.` });
       }
 
-      const all = await getOrders();
+      await getOrders();
       const newOrder = {
         id: nextId++,
+        customerEmail,
         customerName,
         phone,
         address,
